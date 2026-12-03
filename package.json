@@ -1,0 +1,44 @@
+{
+  "name": "edas-watch",
+  "productName": "EDAS Watch",
+  "version": "1.0.2",
+  "private": true,
+  "description": "EDAS paper decision monitor",
+  "author": "github@leyuwei",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/*.test.js",
+    "test:desktop": "electron tests/desktop.js",
+    "dist:mac": "electron-builder --mac zip --universal",
+    "dist:win": "electron-builder --win portable --x64 --arm64 --config.directories.output=dist/windows"
+  },
+  "devDependencies": {
+    "electron": "45.6.0",
+    "electron-builder": "26.18.0",
+    "linkedom": "0.18.12"
+  },
+  "build": {
+    "appId": "io.github.leyuwei.edaswatch",
+    "files": [
+      "src/**",
+      "assets/logo.png",
+      "assets/tray*.png"
+    ],
+    "mac": {
+      "icon": "assets/logo.png",
+      "category": "public.app-category.productivity",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "artifactName": "EDAS-Watch-${version}-macOS-${arch}.${ext}"
+    },
+    "win": {
+      "icon": "assets/logo.png",
+      "signAndEditExecutable": false,
+      "artifactName": "EDAS-Watch-${version}-Windows-${arch}.${ext}"
+    },
+    "portable": {
+      "buildUniversalInstaller": false
+    }
+  }
+}

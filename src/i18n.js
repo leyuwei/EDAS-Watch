@@ -1,0 +1,80 @@
+'use strict';
+
+const translations = {
+  zh: {
+    brand: 'EDAS Watch', wish: '祝您论文全中', copyright: '© github@leyuwei',
+    papers: '我的论文', all: '全部论文', monitoring: '正在监控', refresh: '刷新列表', refreshing: '正在查询…',
+    login: 'EDAS 登录', settings: '设置', connected: '已连接 EDAS', offline: '等待登录',
+    configureAccount: '填写 EDAS 账号', setupPending: '待配置', setupHelp: '保存邮箱和密码后，请返回首页点击「EDAS 登录」。',
+    accountSaved: '账号已保存。请点击首页的「EDAS 登录」，登录成功后即可查看和监控论文。',
+    loginRequired: '登录 EDAS 后即可读取论文列表。', expired: 'EDAS 登录已失效，正在尝试重新登录。',
+    expiredNoCredentials: 'EDAS 登录已失效，请重新登录。', human: '请在 EDAS 登录窗口完成人机验证，再点击登录。',
+    manual: '请在 EDAS 登录窗口完成登录。', network: '暂时无法连接 EDAS，请稍后重试。',
+    unexpected: '未识别到 EDAS 论文表格，请登录后重试。', partial: '部分论文行无法读取，已显示可识别的论文。',
+    ready: '准备查询', loading: '正在读取 EDAS 论文…', empty: 'EDAS 当前没有显示论文。',
+    emptyMonitored: '还没有监控论文。', selectHint: '在「全部论文」中勾选需要监控的论文。',
+    last: '上次更新', next: '下次检查', none: '—', cadence: '每 {n} 分钟',
+    watch: '监控', paper: '论文 / 会议', decision: '接收状态', evidence: '判定依据',
+    accepted: '已接收', rejected: '已拒稿', pending: '等待结果', unknown: '待确认',
+    listAccepted: '列表 Status 显示 Accepted', listReject: '列表 Status 包含 Reject',
+    listGreen: '列表 Status 背景为绿色', actionsPresent: '列表仍显示作者或撤稿操作',
+    actionsUnknown: '列表缺少判定所需的操作列', checkDetail: '操作符已消失，等待查询详情',
+    detailReject: '论文详情出现 Reject', detailKeywords: '论文详情出现 Conference Keywords',
+    detailUnclear: '操作符已消失，详情暂未给出明确结果', detailError: '暂时无法读取论文详情',
+    sessionLost: 'EDAS 登录已失效', resultChanged: '论文状态更新 · {status}',
+    resultLine: '论文 #{id} · {title}', open: '打开主窗口', quit: '退出 EDAS Watch',
+    loginTitle: 'EDAS 登录与人机验证', minutes: '监控间隔（分钟）', language: '界面语言',
+    verificationHint: '此窗口用于完成 EDAS 人机验证。验证失败或卡住时，可强制刷新页面。',
+    forceRefresh: '强制刷新', reloadFailed: '页面刷新失败，请检查网络后重试。',
+    watchStarted: '已开启监控', watchInterval: '当前每 {n} 分钟检查一次。可随时在设置中修改监控间隔。',
+    gotIt: '知道了', changeInterval: '修改监控间隔',
+    startup: '登录系统时自动启动', startupHelp: '启动后在托盘或菜单栏后台监控。',
+    account: 'EDAS 账号', email: 'EDAS 邮箱', password: 'EDAS 密码',
+    savedPassword: '已加密保存，留空则保留', passwordHelp: '密码使用系统凭据保护。更换账号时请重新填写密码。',
+    forget: '清除已保存的密码', cancel: '取消', save: '保存', saving: '正在保存…', close: '关闭',
+    saveFailed: '设置保存失败，请检查系统凭据存储或文件权限。',
+    startupError: '无法更新自启动。请将程序放在固定位置后再试。',
+    preview: '模拟状态变化', previewAccepted: '模拟接收', previewRejected: '模拟拒稿', previewPaper: '示例论文（模拟）'
+  },
+  en: {
+    brand: 'EDAS Watch', wish: 'Wish You Accept', copyright: '© github@leyuwei',
+    papers: 'My papers', all: 'All papers', monitoring: 'Monitoring', refresh: 'Refresh', refreshing: 'Checking…',
+    login: 'EDAS sign-in', settings: 'Settings', connected: 'Connected to EDAS', offline: 'Sign-in needed',
+    configureAccount: 'Set up your EDAS account', setupPending: 'Setup needed', setupHelp: 'Save your email and password, then click EDAS sign-in on the home screen.',
+    accountSaved: 'Credentials saved. Click EDAS sign-in to view and monitor your papers.',
+    loginRequired: 'Sign in to EDAS to load your papers.', expired: 'Your EDAS session expired. Reconnecting…',
+    expiredNoCredentials: 'Your EDAS session expired. Please sign in again.', human: 'Complete the human verification in the EDAS window, then click Log on.',
+    manual: 'Finish signing in in the EDAS window.', network: 'EDAS is temporarily unreachable. Try again shortly.',
+    unexpected: 'The EDAS paper table could not be recognized. Sign in and try again.', partial: 'Some rows could not be read. Recognized papers are shown.',
+    ready: 'Ready to check', loading: 'Reading papers from EDAS…', empty: 'EDAS shows no papers at the moment.',
+    emptyMonitored: 'No papers are being monitored yet.', selectHint: 'Select papers to monitor from the All papers tab.',
+    last: 'Last updated', next: 'Next check', none: '—', cadence: 'Every {n} min',
+    watch: 'Watch', paper: 'Paper / Conference', decision: 'Decision', evidence: 'Decision evidence',
+    accepted: 'Accepted', rejected: 'Rejected', pending: 'Pending', unknown: 'Unconfirmed',
+    listAccepted: 'List Status shows Accepted', listReject: 'List Status contains Reject',
+    listGreen: 'List Status has a green background', actionsPresent: 'Author or withdrawal controls are still visible',
+    actionsUnknown: 'Required action columns are unavailable', checkDetail: 'Controls are absent. Checking paper details.',
+    detailReject: 'Paper details show Reject', detailKeywords: 'Paper details show Conference Keywords',
+    detailUnclear: 'Controls are absent. Paper details are inconclusive.', detailError: 'Paper details are temporarily unavailable',
+    sessionLost: 'EDAS session expired', resultChanged: 'Paper decision update · {status}',
+    resultLine: 'Paper #{id} · {title}', open: 'Open main window', quit: 'Quit EDAS Watch',
+    loginTitle: 'EDAS sign-in and human verification', minutes: 'Check interval (minutes)', language: 'Display language',
+    verificationHint: 'Complete EDAS human verification here. Use Force refresh if the verification fails or stalls.',
+    forceRefresh: 'Force refresh', reloadFailed: 'The page could not be refreshed. Check your connection and try again.',
+    watchStarted: 'Monitoring started', watchInterval: 'Papers are checked every {n} min. Change the check interval at any time in Settings.',
+    gotIt: 'Got it', changeInterval: 'Change check interval',
+    startup: 'Launch at system sign-in', startupHelp: 'Runs in the system tray or menu bar.',
+    account: 'EDAS account', email: 'EDAS email', password: 'EDAS password',
+    savedPassword: 'Encrypted and saved. Leave blank to keep it.', passwordHelp: 'The OS protects stored passwords. Enter the password again when changing accounts.',
+    forget: 'Remove saved password', cancel: 'Cancel', save: 'Save', saving: 'Saving…', close: 'Close',
+    saveFailed: 'Settings could not be saved. Check system credential storage and file permissions.',
+    startupError: 'Startup settings could not be updated. Move the app to a fixed location and try again.',
+    preview: 'Simulate a decision change', previewAccepted: 'Preview acceptance', previewRejected: 'Preview rejection', previewPaper: 'Sample paper (preview)'
+  }
+};
+
+function translate(language, key, values = {}) {
+  return (translations[language]?.[key] ?? translations.en[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => values[name] ?? '');
+}
+
+if (typeof module !== 'undefined') module.exports = { translate };

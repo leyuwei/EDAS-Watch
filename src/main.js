@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, Tray, Notification, dialog, ipcMain, nativeImage, safeStorage, powerMonitor } = require('electron');
+const { app, BrowserWindow, Menu, Tray, Notification, dialog, ipcMain, nativeImage, safeStorage, powerMonitor, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
@@ -21,6 +21,8 @@ app.setName('EDAS Watch');
 if (win) app.setAppUserModelId(id);
 
 const configPath = path.join(profile, 'settings.json');
+const logPath = path.join(profile, 'activity.json');
+const hour = 60 * 60000;
 const defaults = { language: 'zh', interval: 15, email: '', password: '', cookies: '', loginSeen: false, monitored: [], decisions: {}, monitorHintSeen: false };
 let config = { ...defaults };
 let dashboard;
@@ -32,12 +34,14 @@ let quitting = false;
 let settingsBusy = false;
 let timer;
 let currentRefresh;
+let heartbeatTimer;
+let nextHeartbeat;
 let reconnectAttempted = false;
 let sessionWarned = false;
 let restoreFailed = false;
 let dialogs = Promise.resolve();
 const notifications = new Set();
-const state = { session: 'offline', message: 'ready', busy: false, papers: [], last: null, next: null };
+const state = { session: 'offline', message: 'ready', busy: false, refreshingPaper: null, papers: [], last: null, next: null, activity: [] };
 
 const t = (key, values) => translate(config.language, key, values);
 const needsSetup = () => !config.loginSeen && !(config.email && config.password);
@@ -68,6 +72,15 @@ function commit(update) {
   fs.writeFileSync(temp, JSON.stringify(next, null, 2), { mode: 0o600 });
   fs.renameSync(temp, configPath);
   config = next;
+}
+
+function log(event, values = {}) {
+  state.activity = [{ at: Date.now(), event, values }, ...state.activity].slice(0, 200);
+  try {
+    fs.mkdirSync(profile, { recursive: true });
+    fs.writeFileSync(logPath + '.tmp', JSON.stringify(state.activity), { mode: 0o600 });
+    fs.renameSync(logPath + '.tmp', logPath);
+  } catch { /* The activity remains visible for this run. */ }
 }
 
 function startSettings() {
@@ -143,25 +156,49 @@ function flashTray() {
   trayFlash.unref();
 }
 
-function notify(title, body, click = showDashboard) {
+function notify(title, body, click = showDashboard, passive = false) {
   flashTray();
+  if (win && passive) {
+    tray.displayBalloon({ title, content: body, iconType: 'info', noSound: true, respectQuietTime: true });
+    return;
+  }
   const modal = () => {
     dialogs = dialogs.catch(() => {}).then(() => dialog.showMessageBox({ title: t('brand'), message: title, detail: body, type: 'info' }));
   };
   // Windows toast registration depends on an installed Start Menu shortcut.
-  if (win || !Notification.isSupported()) return modal();
-  const notice = new Notification({ title, body, icon: path.join(assets, 'logo.png') });
+  if (win || !Notification.isSupported()) return passive ? undefined : modal();
+  const notice = new Notification({ title, body, silent: passive, icon: path.join(assets, 'logo.png') });
   notifications.add(notice);
   const release = () => notifications.delete(notice);
   notice.once('click', () => { release(); click(); });
   notice.once('close', release);
-  notice.once('failed', () => { release(); modal(); });
+  notice.once('failed', () => {
+    release();
+    if (passive) { log('logNoticeFailed'); publish(); }
+    else modal();
+  });
   notice.show();
   setTimeout(release, 120000).unref();
 }
 
 function notifyDecision(paper) {
   notify(t('resultChanged', { status: t(paper.status) }), t('resultLine', paper));
+}
+
+function scheduleHeartbeat() {
+  clearTimeout(heartbeatTimer);
+  nextHeartbeat = Date.now() + hour;
+  heartbeatTimer = setTimeout(heartbeat, hour);
+}
+
+function heartbeat() {
+  scheduleHeartbeat();
+  const n = config.monitored.length;
+  const event = !n ? 'heartbeatIdle' : state.session !== 'connected' ? 'heartbeatOffline' :
+    state.message ? 'heartbeatCheck' : 'heartbeatWatching';
+  log(event, { n });
+  notify(t('heartbeatTitle'), t(event, { n }), showDashboard, true);
+  publish();
 }
 
 function updateTray() {
@@ -222,6 +259,7 @@ async function signedOut(result) {
   else state.message = saved ? 'expired' : 'expiredNoCredentials';
   if (expired && !sessionWarned) {
     sessionWarned = true;
+    log('logSessionLost');
     notify(t('sessionLost'), t(state.message), openLogin);
   }
   publish();
@@ -242,19 +280,19 @@ async function rememberSession() {
   }
 }
 
-async function check(trigger) {
+async function check(trigger, paperId) {
   let overview = await browser.scan();
   if (overview.type === 'login') {
-    if (!(await signedOut(overview))) return;
+    if (!(await signedOut(overview))) return log('logCheckFailed', { message: state.message });
     overview = await browser.scan();
     if (overview.type === 'login') {
       await signedOut(overview);
-      return;
+      return log('logCheckFailed', { message: state.message });
     }
   }
   if (overview.type !== 'list' || !edasURL(overview.url) || new URL(overview.url).pathname !== '/listConferencesAuthor.php') {
     state.message = 'unexpected';
-    return;
+    return log('logCheckFailed', { message: state.message });
   }
 
   state.session = 'connected';
@@ -263,16 +301,21 @@ async function check(trigger) {
   const previous = new Map(state.papers.map(paper => [paper.id, paper]));
   const papers = [];
   const origin = new URL(overview.url).origin;
+  const selected = paperId ? overview.papers.filter(paper => paper.id === paperId) : overview.papers;
+  if (paperId && !selected.length) {
+    state.message = 'paperMissing';
+    return log('logPaperMissing', { id: paperId });
+  }
   let lostDetailSession = false;
-  for (const paper of overview.papers) {
+  for (const paper of selected) {
     if (paper.reason !== 'checkDetail') {
-      papers.push(paper);
+      papers.push({ ...paper, checkedAt: Date.now() });
       continue;
     }
     if (trigger === 'scheduled' && !config.monitored.includes(paper.id)) {
       const old = previous.get(paper.id);
       if (old?.rawStatus === paper.rawStatus && ['detailKeywords', 'detailReject', 'detailUnclear'].includes(old.reason)) {
-        papers.push({ ...paper, status: old.status, reason: old.reason });
+        papers.push({ ...paper, status: old.status, reason: old.reason, checkedAt: old.checkedAt });
       } else papers.push(paper);
       continue;
     }
@@ -282,31 +325,54 @@ async function check(trigger) {
       if (detail?.type === 'login') lostDetailSession = true;
     } catch { /* Other papers can still be checked. */ }
     if (detail?.type === 'detail' && edasURL(detail.url) && new URL(detail.url).pathname === '/editPaper.php') {
-      papers.push({ ...paper, status: detail.status, reason: detail.reason });
+      papers.push({ ...paper, status: detail.status, reason: detail.reason, checkedAt: Date.now() });
     } else papers.push({ ...paper, reason: 'detailError' });
   }
 
   const { next, changes } = recordDecisions(config.decisions, papers, config.monitored);
   commit({ decisions: next, loginSeen: true });
-  state.papers = papers;
-  state.last = Date.now();
+  if (paperId) {
+    const [paper] = papers;
+    state.papers = state.papers.map(old => old.id === paperId ? paper : old);
+    log('logPaperDone', { id: paperId, status: paper.status, message: paper.reason });
+  } else {
+    state.papers = papers;
+    state.last = Date.now();
+    log('logListDone', { n: papers.length, detailErrors: papers.filter(paper => paper.reason === 'detailError').length });
+  }
   state.message = overview.partial ? 'partial' : '';
-  for (const paper of changes) notifyDecision(paper);
+  if (overview.partial) log('partial');
+  for (const paper of changes) {
+    log('logChange', { id: paper.id, status: paper.status });
+    notifyDecision(paper);
+  }
   if (lostDetailSession) await signedOut({});
   else await rememberSession().catch(() => {});
 }
 
-function refresh(trigger) {
+function refresh(trigger, paperId = null) {
   if (settingsBusy || (!config.loginSeen && trigger !== 'signed-in')) return Promise.resolve();
-  if (currentRefresh) return currentRefresh;
-  clearTimeout(timer);
-  state.next = null;
+  if (currentRefresh) {
+    if (trigger === 'scheduled' && state.refreshingPaper) return currentRefresh.then(() => refresh(trigger));
+    return currentRefresh;
+  }
+  if (!paperId) {
+    clearTimeout(timer);
+    state.next = null;
+  }
   state.busy = true;
+  state.refreshingPaper = paperId;
+  log(paperId ? 'logPaperStart' : trigger === 'scheduled' ? 'logScheduled' : 'logListStart',
+    { id: paperId, n: config.monitored.length });
   publish();
-  currentRefresh = check(trigger).catch(() => { state.message = 'network'; }).finally(() => {
+  currentRefresh = check(trigger, paperId).catch(() => {
+    state.message = 'network';
+    log('logCheckFailed', { message: state.message });
+  }).finally(() => {
     currentRefresh = null;
     state.busy = false;
-    schedule();
+    state.refreshingPaper = null;
+    if (!paperId) schedule();
     publish();
   });
   return currentRefresh;
@@ -322,6 +388,7 @@ function track(id, enabled) {
   else if (['pending', 'accepted', 'rejected'].includes(status)) decisions[id] = status;
   const showHint = enabled && !config.monitorHintSeen;
   commit({ monitored, decisions, monitorHintSeen: config.monitorHintSeen || showHint });
+  log(enabled ? 'logTrackOn' : 'logTrackOff', { id });
   schedule();
   publish();
   return showHint;
@@ -377,6 +444,14 @@ function register(channel, handler) {
 
 async function start() {
   readConfig();
+  try {
+    const saved = JSON.parse(fs.readFileSync(logPath, 'utf8'));
+    if (Array.isArray(saved)) {
+      state.activity = saved.filter(entry => Number.isFinite(entry?.at) && Math.abs(entry.at) <= 8.64e15 &&
+        typeof entry.event === 'string' && entry.values && typeof entry.values === 'object').slice(0, 200);
+    }
+  } catch { /* Start with an empty activity log. */ }
+  log('logStarted');
   if (mac && process.argv.includes('--background')) app.dock.hide();
   Menu.setApplicationMenu(null);
   dashboard = new BrowserWindow({
@@ -397,10 +472,26 @@ async function start() {
   tray = new Tray(trayIcons[0]);
   updateTray();
   tray.on('click', showDashboard);
+  tray.on('balloon-click', showDashboard);
+  scheduleHeartbeat();
 
   browser = createBrowser(() => refresh('signed-in'), showDock, () => config.language, t);
   register('get', snapshot);
   register('refresh', () => { refresh('manual'); });
+  register('refresh-paper', id => {
+    if (state.papers.some(paper => paper.id === id)) refresh('manual', id);
+  });
+  register('open-paper', async id => {
+    const paper = state.papers.find(paper => paper.id === id);
+    if (!paper) return;
+    const url = edasURL(paper.url) ? paper.url : new URL(`/editPaper.php?m=${paper.id}`, LIST).href;
+    try { await shell.openExternal(url); }
+    catch {
+      state.message = 'browserOpenFailed';
+      log('logOpenFailed', { id });
+      publish();
+    }
+  });
   register('login', openLogin);
   register('track', track);
   register('language', language => {
@@ -425,6 +516,7 @@ async function start() {
   }
   refresh('manual');
   powerMonitor.on('resume', () => {
+    if (Date.now() >= nextHeartbeat) heartbeat();
     if (state.next && Date.now() >= state.next) refresh('scheduled');
   });
 }
@@ -433,6 +525,6 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('activate', () => { if (dashboard) showDashboard(); });
   app.on('second-instance', (_, argv) => { if (dashboard && !argv.includes('--background')) showDashboard(); });
-  app.on('before-quit', () => { quitting = true; clearInterval(trayFlash); });
+  app.on('before-quit', () => { quitting = true; clearInterval(trayFlash); clearTimeout(heartbeatTimer); });
   app.whenReady().then(start).catch(() => app.quit());
 }

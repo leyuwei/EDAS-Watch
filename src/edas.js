@@ -77,17 +77,17 @@ function inspectEDAS(kind) {
     [cell, ...cell.querySelectorAll('*')].some(node => visible(node, cell) && [...node.childNodes].some(child =>
       child.nodeType === 3 && /[+＋✕✖×✗⊞⊗⊕❌✚✛]|\b(?:add|delete|withdraw|unwithdraw)\b/i.test(child.textContent)))
   ));
-  const idFrom = (cell, anyPaperLink = false) => {
+  const linkFrom = (cell, anyPaperLink = false) => {
     for (const link of cell?.querySelectorAll('a[href]') || []) {
       try {
         const url = new URL(link.getAttribute('href'), location.href);
-        if (!['edas.info', 'www.edas.info'].includes(url.hostname)) continue;
+        if (url.protocol !== 'https:' || !['edas.info', 'www.edas.info'].includes(url.host) || url.username || url.password) continue;
         if (!anyPaperLink && !/\/(?:showPaper|editPaper|viewPaper|paper|showManuscript|editPaperAuthors)\.php$/i.test(url.pathname)) continue;
         const id = url.searchParams.get('m') || url.searchParams.get('paperid') || url.searchParams.get('paper');
-        if (/^\d+$/.test(id || '')) return id;
+        if (/^\d+$/.test(id || '')) return { id, url };
       } catch { /* Ignore malformed links. */ }
     }
-    return '';
+    return null;
   };
   const rows = new Map();
   let recognized = false;
@@ -131,7 +131,8 @@ function inspectEDAS(kind) {
       const titleCell = cells[columns.title];
       const title = read(titleCell);
       const listedId = read(cells[columns.id]);
-      const id = idFrom(titleCell, true) || idFrom(row) || (/^#?\d+$/.test(listedId) ? listedId.replace('#', '') : '');
+      const titleLink = linkFrom(titleCell, true);
+      const id = titleLink?.id || linkFrom(row)?.id || (/^#?\d+$/.test(listedId) ? listedId.replace('#', '') : '');
       if (!title || !id) {
         if (title && !/^(?:no (?:matching |submitted )?(?:papers|records|submissions)|nothing to display)\b/i.test(read(row))) unreadable = true;
         continue;
@@ -146,7 +147,13 @@ function inspectEDAS(kind) {
       else if (green(statusCell, row)) [status, reason] = ['accepted', 'listGreen'];
       else if (action(cells[columns.authors]) || action(cells[columns.withdraw])) [status, reason] = ['pending', 'actionsPresent'];
       else if (cells[columns.authors] && cells[columns.withdraw]) reason = 'checkDetail';
-      rows.set(id, { id, title, conference, rawStatus, status, reason });
+      const url = titleLink?.url;
+      const paper = { id, title, conference, rawStatus, status, reason };
+      if (url && /^\/(?:showPaper|viewPaper|paper|editPaper)\.php$/i.test(url.pathname)) {
+        const idKey = ['m', 'paperid', 'paper'].find(key => url.searchParams.get(key) === id);
+        paper.url = `${url.origin}${url.pathname}?${idKey}=${id}`;
+      }
+      rows.set(id, paper);
     }
   }
   const empty = /\byou (?:have not (?:yet )?submitted|(?:do not have any|have no) (?:papers|submissions))\b|\bno (?:matching |submitted )?(?:papers|submissions)(?: (?:were )?found| to display| to show)\b|\bno data available in table\b|\bno (?:papers|submissions)[.!]?$/i.test(body);

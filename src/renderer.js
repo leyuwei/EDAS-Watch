@@ -7,9 +7,9 @@ let offerSetup = true;
 const t = (key, values) => translate(view?.language, key, values);
 const decisionOrder = { pending: 0, accepted: 1, rejected: 2, unknown: 3 };
 
-function date(node, timestamp) {
+function date(node, timestamp, seconds = false) {
   node.textContent = timestamp ? new Intl.DateTimeFormat(view.language === 'zh' ? 'zh-CN' : 'en', {
-    dateStyle: 'short', timeStyle: 'short'
+    dateStyle: 'short', timeStyle: seconds ? 'medium' : 'short'
   }).format(timestamp) : t('none');
   node.dateTime = timestamp ? new Date(timestamp).toISOString() : '';
 }
@@ -17,20 +17,27 @@ function date(node, timestamp) {
 function row(paper) {
   const tr = document.createElement('tr');
   const watchCell = tr.insertCell();
-  const label = document.createElement('label');
-  const check = document.createElement('input');
-  check.type = 'checkbox';
-  check.checked = view.monitored.includes(paper.id);
-  tr.classList.toggle('watched', check.checked);
-  check.id = 'watch-' + paper.id;
-  check.setAttribute('aria-label', `${t('watch')} ${paper.title}`);
-  check.addEventListener('change', async () => {
+  const watched = view.monitored.includes(paper.id);
+  tr.classList.toggle('watched', watched);
+  const watch = document.createElement('button');
+  watch.type = 'button';
+  watch.id = 'watch-' + paper.id;
+  watch.className = 'watch-toggle';
+  watch.title = t(watched ? 'stopWatch' : 'startWatch');
+  watch.setAttribute('aria-label', `${watch.title} · ${paper.title}`);
+  watch.setAttribute('aria-pressed', String(watched));
+  const radar = document.createElement('span');
+  radar.className = 'radar-icon';
+  radar.setAttribute('aria-hidden', 'true');
+  watch.append(radar);
+  watch.addEventListener('click', async () => {
+    watch.disabled = true;
     try {
-      if (await window.watcher.track(paper.id, check.checked)) $('watch-hint').showModal();
-    } catch { check.checked = !check.checked; }
+      if (await window.watcher.track(paper.id, !watched)) $('watch-hint').showModal();
+    } catch { render(view); }
+    finally { watch.disabled = false; }
   });
-  label.append(check);
-  watchCell.append(label);
+  watchCell.append(watch);
 
   const titleCell = tr.insertCell();
   const title = document.createElement('strong');
@@ -38,7 +45,25 @@ function row(paper) {
   const meta = document.createElement('div');
   meta.className = 'meta';
   meta.textContent = [paper.conference, '#' + paper.id].filter(Boolean).join(' · ');
-  titleCell.append(title, meta);
+  const actions = document.createElement('div');
+  actions.className = 'paper-actions';
+  const refresh = document.createElement('button');
+  refresh.type = 'button';
+  refresh.id = 'refresh-' + paper.id;
+  refresh.textContent = view.refreshingPaper === paper.id ? t('refreshing') : `↻ ${t('rowRefresh')}`;
+  refresh.title = t('refreshPaper');
+  refresh.setAttribute('aria-label', `${refresh.title} · ${paper.title}`);
+  refresh.disabled = view.busy;
+  refresh.addEventListener('click', () => window.watcher.refreshPaper(paper.id));
+  const open = document.createElement('button');
+  open.type = 'button';
+  open.id = 'open-' + paper.id;
+  open.textContent = '↗ EDAS';
+  open.title = t('openPaper');
+  open.setAttribute('aria-label', `${open.title} · ${paper.title}`);
+  open.addEventListener('click', () => window.watcher.openPaper(paper.id));
+  actions.append(refresh, open);
+  titleCell.append(title, meta, actions);
 
   const decision = document.createElement('span');
   decision.className = 'status ' + paper.status;
@@ -49,7 +74,31 @@ function row(paper) {
   evidence.className = 'evidence';
   evidence.textContent = t(paper.reason);
   if (paper.rawStatus) evidence.title = 'EDAS Status: ' + paper.rawStatus;
+  if (paper.checkedAt) {
+    const checked = document.createElement('time');
+    date(checked, paper.checkedAt, true);
+    evidence.append(document.createElement('br'), `${t('lastChecked')} `, checked);
+  }
   return tr;
+}
+
+function renderLog() {
+  const list = $('activity-list');
+  const top = list.scrollTop;
+  list.replaceChildren(...view.activity.map(({ at, event, values }) => {
+    const item = document.createElement('li');
+    const time = document.createElement('time');
+    date(time, at, true);
+    const message = document.createElement('span');
+    message.textContent = t(event, {
+      ...values,
+      status: values.status ? t(values.status) : '',
+      message: values.message ? t(values.message) : ''
+    });
+    item.append(time, message);
+    return item;
+  }));
+  list.scrollTop = top;
 }
 
 function render(state) {
@@ -60,6 +109,7 @@ function render(state) {
   $('language').textContent = view.language === 'zh' ? 'EN' : '中文';
   $('language').setAttribute('aria-label', view.language === 'zh' ? 'Switch to English' : '切换为简体中文');
   $('dismiss').setAttribute('aria-label', t('close'));
+  $('close-activity').setAttribute('aria-label', t('close'));
   $('connection').textContent = t(view.needsSetup ? 'setupPending' : view.session);
   $('connection').classList.toggle('connected', view.session === 'connected');
   const promptSignIn = view.awaitingSignIn && view.message === 'ready';
@@ -69,7 +119,7 @@ function render(state) {
   $('login').classList.toggle('primary', view.awaitingSignIn);
   $('refresh').classList.toggle('primary', !view.awaitingSignIn);
   $('refresh').disabled = view.busy || view.needsSetup || view.awaitingSignIn;
-  $('refresh-label').textContent = t(view.busy ? 'refreshing' : 'refresh');
+  $('refresh-label').textContent = t(view.busy && !view.refreshingPaper ? 'refreshing' : 'refresh');
   $('all-count').textContent = view.papers.length;
   $('monitored-count').textContent = view.monitored.length;
   $('cadence').textContent = view.monitored.length ? t('cadence', { n: view.interval }) : '';
@@ -87,7 +137,8 @@ function render(state) {
   $('empty-description').textContent = emptyTitle === 'emptyMonitored' ? t('selectHint') : '';
   date($('last'), view.last);
   date($('next'), view.next);
-  if (focus?.startsWith('watch-')) $(focus)?.focus({ preventScroll: true });
+  if (focus && /^(?:watch|refresh|open)-\d+$/.test(focus)) $(focus)?.focus({ preventScroll: true });
+  if ($('activity-dialog').open) renderLog();
   if (offerSetup && view.needsSetup) {
     offerSetup = false;
     openSettings('email');
@@ -128,6 +179,12 @@ for (const id of ['cancel', 'dismiss']) $(id).addEventListener('click', () => $(
 for (const id of ['all', 'monitored']) $(id).addEventListener('click', () => { filter = id; render(view); });
 $('refresh').addEventListener('click', () => window.watcher.refresh());
 $('login').addEventListener('click', () => window.watcher.login());
+$('activity').addEventListener('click', () => {
+  if (!view) return;
+  renderLog();
+  $('activity-dialog').showModal();
+});
+$('close-activity').addEventListener('click', () => $('activity-dialog').close());
 for (const status of ['accepted', 'rejected']) {
   $('preview-' + status).addEventListener('click', () => window.watcher.previewDecision(status));
 }

@@ -34,6 +34,7 @@
       <div class="overview-actions">
         <button id="login" type="button"><span aria-hidden="true">↗</span> <span id="login-label"></span></button>
         <button id="refresh" class="primary" type="button"><span aria-hidden="true">⟳</span> <span id="refresh-label"></span></button>
+        <button id="activity" type="button" data-t="activity"></button>
       </div>
     </section>
 
@@ -63,6 +64,14 @@
       <span><span data-t="next"></span> <time id="next"></time></span>
     </footer>
   </main>
+
+  <dialog id="activity-dialog" aria-labelledby="activity-title">
+    <div class="dialog-heading">
+      <h2 id="activity-title" data-t="activity"></h2>
+      <button id="close-activity" class="icon-button" type="button">×</button>
+    </div>
+    <ol id="activity-list"></ol>
+  </dialog>
 
   <dialog id="preferences" aria-labelledby="settings-title">
     <form id="form">

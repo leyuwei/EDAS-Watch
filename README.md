@@ -2,6 +2,8 @@
 
 Windows 和 macOS 的 EDAS 论文状态监控工具。祝您论文全中 · Wish You Accept
 
+<img width="1050" height="700" alt="ScreenShot_2026-12-03_114652_296@2x" src="https://github.com/user-attachments/assets/de9c3bee-887e-4fa7-b702-6a3b8f98c459" />
+
 ## 使用
 
 1. Windows 直接运行对应架构的便携 `.exe`。macOS 解压 ZIP，将 `EDAS Watch.app` 移到固定位置后打开。

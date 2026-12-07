@@ -1,20 +1,20 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, Tray, Notification, dialog, ipcMain, nativeImage, safeStorage, powerMonitor, shell } = require('electron');
+const { app, BrowserWindow, Menu, Tray, Notification, dialog, ipcMain, nativeImage, safeStorage, powerMonitor, shell, clipboard, net } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const { pathToFileURL } = require('node:url');
 const { LIST, createBrowser, edasURL } = require('./browser');
 const { recordDecisions } = require('./edas');
 const { translate } = require('./i18n');
+const { serveUI, dashboardURL, fromUI } = require('./ui-protocol');
+const { releasesAPI, newerRelease } = require('./releases');
 
 const id = 'io.github.leyuwei.edaswatch';
 const win = process.platform === 'win32';
 const mac = process.platform === 'darwin';
 const assets = path.join(__dirname, '../assets');
-const index = path.join(__dirname, 'index.html');
 const profile = path.join(app.getPath('appData'), 'EDAS Watch');
 app.setPath('userData', profile);
 app.setName('EDAS Watch');
@@ -23,7 +23,8 @@ if (win) app.setAppUserModelId(id);
 const configPath = path.join(profile, 'settings.json');
 const logPath = path.join(profile, 'activity.json');
 const hour = 60 * 60000;
-const defaults = { language: 'zh', interval: 15, email: '', password: '', cookies: '', loginSeen: false, monitored: [], decisions: {}, monitorHintSeen: false };
+const defaults = { language: 'zh', interval: 15, email: '', password: '', cookies: '', loginSeen: false, monitored: [],
+  decisions: {}, monitorHintSeen: false, knownPaperIds: null, decisionMusic: false, lastUpdateNotice: '' };
 let config = { ...defaults };
 let dashboard;
 let tray;
@@ -36,12 +37,14 @@ let timer;
 let currentRefresh;
 let heartbeatTimer;
 let nextHeartbeat;
+let updateTimer;
 let reconnectAttempted = false;
 let sessionWarned = false;
 let restoreFailed = false;
 let dialogs = Promise.resolve();
 const notifications = new Set();
-const state = { session: 'offline', message: 'ready', busy: false, refreshingPaper: null, papers: [], last: null, next: null, activity: [] };
+const state = { session: 'offline', message: 'ready', busy: false, refreshingPaper: null,
+  papers: [], last: null, next: null, activity: [], alarm: false, update: null };
 
 const t = (key, values) => translate(config.language, key, values);
 const needsSetup = () => !config.loginSeen && !(config.email && config.password);
@@ -55,9 +58,14 @@ function readConfig() {
       decisions: Object.fromEntries(Object.entries(stored.decisions || {}).filter(([key, value]) =>
         /^\d+$/.test(key) && ['pending', 'accepted', 'rejected'].includes(value))),
       loginSeen: stored.loginSeen === true,
+      decisionMusic: stored.decisionMusic === true,
+      knownPaperIds: Array.isArray(stored.knownPaperIds) ?
+        stored.knownPaperIds.filter(value => typeof value === 'string' && /^\d+$/.test(value)) : null,
       monitorHintSeen: stored.monitorHintSeen === true || (Array.isArray(stored.monitored) && stored.monitored.length > 0)
     };
-    for (const field of ['email', 'password', 'cookies']) valid[field] = typeof stored[field] === 'string' ? stored[field] : '';
+    for (const field of ['email', 'password', 'cookies', 'lastUpdateNotice']) {
+      valid[field] = typeof stored[field] === 'string' ? stored[field] : '';
+    }
     config = valid;
   } catch (error) {
     if (error.code !== 'ENOENT') restoreFailed = true;
@@ -90,7 +98,8 @@ function startSettings() {
 
 function startupEnabled() {
   if (!app.isPackaged) return false;
-  return win ? app.getLoginItemSettings(startSettings()).openAtLogin : mac && fs.existsSync(startSettings());
+  try { return win ? app.getLoginItemSettings(startSettings()).openAtLogin : mac && fs.existsSync(startSettings()); }
+  catch { return false; }
 }
 
 async function setStartup(enabled) {
@@ -126,6 +135,7 @@ async function setStartup(enabled) {
 function snapshot() {
   const { language, interval, email, password, monitored } = config;
   return { ...state, language, interval, email, savedPassword: Boolean(password), monitored,
+    decisionMusic: config.decisionMusic,
     needsSetup: needsSetup(), awaitingSignIn: !config.loginSeen && !needsSetup(),
     startup: startupEnabled(), canStart: app.isPackaged && (win || mac) };
 }
@@ -156,14 +166,18 @@ function flashTray() {
   trayFlash.unref();
 }
 
-function notify(title, body, click = showDashboard, passive = false) {
+function notify(title, body, click = showDashboard, passive = false, decisionAlarm = false) {
   flashTray();
   if (win && passive) {
     tray.displayBalloon({ title, content: body, iconType: 'info', noSound: true, respectQuietTime: true });
     return;
   }
   const modal = () => {
-    dialogs = dialogs.catch(() => {}).then(() => dialog.showMessageBox({ title: t('brand'), message: title, detail: body, type: 'info' }));
+    dialogs = dialogs.catch(() => {}).then(async () => {
+      const buttons = decisionAlarm && state.alarm ? [t('gotIt'), t('stopMusic')] : [t('gotIt')];
+      const result = await dialog.showMessageBox({ title: t('brand'), message: title, detail: body, type: 'info', buttons, cancelId: 0 });
+      if (result?.response === 1) stopAlarm();
+    });
   };
   // Windows toast registration depends on an installed Start Menu shortcut.
   if (win || !Notification.isSupported()) return passive ? undefined : modal();
@@ -181,8 +195,56 @@ function notify(title, body, click = showDashboard, passive = false) {
   setTimeout(release, 120000).unref();
 }
 
-function notifyDecision(paper) {
-  notify(t('resultChanged', { status: t(paper.status) }), t('resultLine', paper));
+function notifyDecision(paper, playMusic = false) {
+  if (playMusic && !state.alarm) {
+    state.alarm = true;
+    updateTray();
+    publish();
+  }
+  notify(t('resultChanged', { status: t(paper.status) }), t('resultLine', paper), showDashboard, false, playMusic);
+}
+
+function stopAlarm() {
+  if (!state.alarm) return;
+  state.alarm = false;
+  updateTray();
+  publish();
+}
+
+function openUpdate() {
+  if (state.update) return shell.openExternal(state.update.url).catch(() => {});
+}
+
+async function checkForUpdate() {
+  try {
+    const response = await net.fetch(releasesAPI, {
+      headers: { Accept: 'application/vnd.github+json' }, redirect: 'error', signal: AbortSignal.timeout(10000)
+    });
+    if (!response.ok || quitting) return;
+    const release = newerRelease(app.isPackaged ? app.getVersion() : require('../package.json').version, await response.json());
+    if (!release || quitting) return;
+    state.update = release;
+    publish();
+    if (release.version === config.lastUpdateNotice) return;
+    commit({ lastUpdateNotice: release.version });
+    notify(t('updateAvailable', release), t('updateNotice'), showDashboard, true);
+  } catch { /* Retry at the next scheduled update check. */ }
+}
+
+function observePapers(overview) {
+  if (config.knownPaperIds === null) {
+    if (!overview.partial) commit({ knownPaperIds: overview.papers.map(paper => paper.id) });
+    return;
+  }
+  const known = new Set(config.knownPaperIds);
+  const papers = overview.papers.filter(paper => !known.has(paper.id));
+  if (!papers.length) return;
+  for (const paper of papers) known.add(paper.id);
+  commit({ knownPaperIds: [...known] });
+  for (const paper of papers) log('logNewPaper', { id: paper.id, title: paper.title });
+  const title = t('newPapers', { n: papers.length });
+  const body = papers.length === 1 ? t('resultLine', papers[0]) : t('newPaperSummary', { title: papers[0].title });
+  notify(title, body);
 }
 
 function scheduleHeartbeat() {
@@ -207,6 +269,7 @@ function updateTray() {
     { label: t('open'), click: showDashboard },
     { label: t('refresh'), click: () => refresh('manual') },
     { label: t(needsSetup() ? 'configureAccount' : 'login'), click: openLogin },
+    ...(state.alarm ? [{ label: t('stopMusic'), click: stopAlarm }] : []),
     { type: 'separator' },
     { label: t('quit'), click: () => app.quit() }
   ]));
@@ -298,6 +361,7 @@ async function check(trigger, paperId) {
   state.session = 'connected';
   reconnectAttempted = false;
   sessionWarned = false;
+  observePapers(overview);
   const previous = new Map(state.papers.map(paper => [paper.id, paper]));
   const papers = [];
   const origin = new URL(overview.url).origin;
@@ -344,7 +408,7 @@ async function check(trigger, paperId) {
   if (overview.partial) log('partial');
   for (const paper of changes) {
     log('logChange', { id: paper.id, status: paper.status });
-    notifyDecision(paper);
+    notifyDecision(paper, config.decisionMusic && ['accepted', 'rejected'].includes(paper.status));
   }
   if (lostDetailSession) await signedOut({});
   else await rememberSession().catch(() => {});
@@ -399,11 +463,11 @@ async function saveSettings(value) {
   settingsBusy = true;
   try {
     await currentRefresh;
-    const { language, interval, email, password, forget, startup } = value;
+    const { language, interval, email, password, forget, startup, decisionMusic } = value;
     if (!['zh', 'en'].includes(language) || !Number.isInteger(interval) || interval < 1 || interval > 1440 ||
         typeof email !== 'string' || email.length > 254 || (email && !/^[^\s@]+@[^\s@]+$/.test(email)) ||
         typeof password !== 'string' || password.length > 4096 || (password && !email) ||
-        typeof forget !== 'boolean' || typeof startup !== 'boolean') return 'saveFailed';
+        typeof forget !== 'boolean' || typeof startup !== 'boolean' || typeof decisionMusic !== 'boolean') return 'saveFailed';
     const differentUser = email.toLowerCase() !== config.email.toLowerCase();
     const encrypted = password ? (await safeStorage.encryptStringAsync(password)).toString('base64')
       : forget || differentUser ? '' : config.password;
@@ -412,16 +476,19 @@ async function saveSettings(value) {
     }
     if (differentUser) {
       await browser.clear();
-      commit({ language, interval, email, password: encrypted, cookies: '', loginSeen: false, monitored: [], decisions: {} });
+      commit({ language, interval, email, password: encrypted, decisionMusic, cookies: '', loginSeen: false,
+        monitored: [], decisions: {}, knownPaperIds: null });
       Object.assign(state, { papers: [], last: null, session: 'offline', message: 'ready' });
       sessionWarned = false;
+      stopAlarm();
     } else {
-      commit({ language, interval, email, password: encrypted });
+      commit({ language, interval, email, password: encrypted, decisionMusic });
       if (!config.loginSeen && (password || forget)) {
         browser.closeLogin();
         state.message = 'ready';
       }
     }
+    if (!decisionMusic) stopAlarm();
     if (differentUser || password || forget) reconnectAttempted = false;
     updateTray();
     if (config.loginSeen && password) setImmediate(() => refresh('manual'));
@@ -437,12 +504,13 @@ async function saveSettings(value) {
 
 function register(channel, handler) {
   ipcMain.handle(channel, (event, ...args) => {
-    if (event.sender !== dashboard.webContents || event.senderFrame?.url !== pathToFileURL(index).href) throw new Error('Invalid application window');
+    if (!fromUI(event, dashboard.webContents, dashboardURL)) throw new Error('Invalid application window');
     return handler(...args);
   });
 }
 
 async function start() {
+  serveUI();
   readConfig();
   try {
     const saved = JSON.parse(fs.readFileSync(logPath, 'utf8'));
@@ -457,7 +525,8 @@ async function start() {
   dashboard = new BrowserWindow({
     title: t('brand'), width: 1050, height: 700, minWidth: 425, minHeight: 435,
     show: false, skipTaskbar: false, backgroundColor: '#f6f5fa', icon: path.join(assets, 'logo.png'),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false }
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), sandbox: true, contextIsolation: true,
+      nodeIntegration: false, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' }
   });
   dashboard.on('close', event => {
     if (!quitting) { event.preventDefault(); dashboard.hide(); }
@@ -481,6 +550,12 @@ async function start() {
   register('refresh-paper', id => {
     if (state.papers.some(paper => paper.id === id)) refresh('manual', id);
   });
+  register('copy-title', id => {
+    const paper = state.papers.find(paper => paper.id === id);
+    if (!paper) return false;
+    clipboard.writeText(paper.title);
+    return true;
+  });
   register('open-paper', async id => {
     const paper = state.papers.find(paper => paper.id === id);
     if (!paper) return;
@@ -502,11 +577,15 @@ async function start() {
     }
   });
   register('save', saveSettings);
+  register('open-update', openUpdate);
+  register('stop-alarm', stopAlarm);
   register('preview-decision', status => {
     if (['accepted', 'rejected'].includes(status)) notifyDecision({ id: '10001', title: t('previewPaper'), status });
   });
-  await dashboard.loadFile(index);
+  await dashboard.loadURL(dashboardURL);
   if (!process.argv.includes('--background')) showDashboard();
+  void checkForUpdate();
+  updateTimer = setInterval(checkForUpdate, 6 * hour).unref();
   if (restoreFailed) state.message = 'saveFailed';
   if (config.cookies) {
     try {
@@ -525,6 +604,11 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('activate', () => { if (dashboard) showDashboard(); });
   app.on('second-instance', (_, argv) => { if (dashboard && !argv.includes('--background')) showDashboard(); });
-  app.on('before-quit', () => { quitting = true; clearInterval(trayFlash); clearTimeout(heartbeatTimer); });
+  app.on('before-quit', () => {
+    quitting = true;
+    clearInterval(trayFlash);
+    clearInterval(updateTimer);
+    clearTimeout(heartbeatTimer);
+  });
   app.whenReady().then(start).catch(() => app.quit());
 }

@@ -23,4 +23,8 @@ async function setupToolbar() {
   });
 }
 
-setupToolbar();
+setupToolbar().catch(() => {
+  document.getElementById('verify-title').textContent = 'EDAS Watch';
+  document.getElementById('verify-hint').textContent = translate(navigator.language.startsWith('zh') ? 'zh' : 'en', 'bootFailed');
+  document.getElementById('reload').disabled = true;
+});

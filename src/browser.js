@@ -2,14 +2,13 @@
 
 const { BrowserWindow, WebContentsView, session } = require('electron');
 const path = require('node:path');
-const { pathToFileURL } = require('node:url');
+const { loginURL, fromUI } = require('./ui-protocol');
 const { setTimeout: delay } = require('node:timers/promises');
 const { inspectEDAS } = require('./edas');
 
 const LIST = 'https://edas.info/listConferencesAuthor.php';
 const loginPage = new URL('/login.php', LIST);
 loginPage.searchParams.set('rurl', Buffer.from(LIST + '?').toString('base64'));
-const toolbar = path.join(__dirname, 'login.html');
 const toolbarHeight = 90;
 const hosts = ['edas.info', 'www.edas.info'];
 const edasURL = url => {
@@ -159,7 +158,7 @@ function createBrowser(onLogin, onShow, language, t) {
     const chrome = window.webContents;
     chrome.on('will-navigate', event => event.preventDefault());
     chrome.setWindowOpenHandler(() => ({ action: 'deny' }));
-    const fromToolbar = event => event.senderFrame?.url === pathToFileURL(toolbar).href;
+    const fromToolbar = event => fromUI(event, chrome, loginURL);
     const fill = submit => {
       const url = contents.getURL();
       if (edasURL(url) && new URL(url).pathname === '/login.php') {
@@ -189,7 +188,7 @@ function createBrowser(onLogin, onShow, language, t) {
     });
 
     try {
-      await window.loadFile(toolbar);
+      await window.loadURL(loginURL);
       if (!automatic) reveal(window);
       await load(contents, loginPage.href);
       if (await authenticated(contents)) {

@@ -1,9 +1,11 @@
 'use strict';
 
 const $ = id => document.getElementById(id);
+const bridge = window.watcher;
 let view;
 let filter = 'all';
 let offerSetup = true;
+let playingAlarm = false;
 const t = (key, values) => translate(view?.language, key, values);
 const decisionOrder = { pending: 0, accepted: 1, rejected: 2, unknown: 3 };
 
@@ -62,7 +64,18 @@ function row(paper) {
   open.title = t('openPaper');
   open.setAttribute('aria-label', `${open.title} · ${paper.title}`);
   open.addEventListener('click', () => window.watcher.openPaper(paper.id));
-  actions.append(refresh, open);
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.id = 'copy-' + paper.id;
+  copy.textContent = t('copyTitle');
+  copy.title = t('copyTitle');
+  copy.addEventListener('click', async () => {
+    try {
+      copy.textContent = t(await bridge.copyTitle(paper.id) ? 'titleCopied' : 'copyFailed');
+    } catch { copy.textContent = t('copyFailed'); }
+    setTimeout(() => { copy.textContent = t('copyTitle'); }, 1600);
+  });
+  actions.append(refresh, open, copy);
   titleCell.append(title, meta, actions);
 
   const decision = document.createElement('span');
@@ -106,6 +119,23 @@ function render(state) {
   const focus = document.activeElement?.id;
   document.documentElement.lang = view.language === 'zh' ? 'zh-CN' : 'en';
   for (const node of document.querySelectorAll('[data-t]')) node.textContent = t(node.dataset.t);
+  $('dashboard').inert = false;
+  $('boot-status').hidden = true;
+  $('update-note').hidden = !view.update;
+  $('update-text').textContent = view.update ? t('updateAvailable', view.update) : '';
+  $('alarm-note').hidden = !view.alarm;
+  if (view.alarm !== playingAlarm) {
+    const audio = $('decision-audio');
+    playingAlarm = view.alarm;
+    if (playingAlarm) {
+      void audio.play().catch(() => {
+        if (playingAlarm) $('alarm-status').textContent = t('musicFailed');
+      });
+    } else {
+      audio.pause();
+      audio.currentTime = 0;
+    }
+  }
   $('language').textContent = view.language === 'zh' ? 'EN' : '中文';
   $('language').setAttribute('aria-label', view.language === 'zh' ? 'Switch to English' : '切换为简体中文');
   $('dismiss').setAttribute('aria-label', t('close'));
@@ -137,7 +167,7 @@ function render(state) {
   $('empty-description').textContent = emptyTitle === 'emptyMonitored' ? t('selectHint') : '';
   date($('last'), view.last);
   date($('next'), view.next);
-  if (focus && /^(?:watch|refresh|open)-\d+$/.test(focus)) $(focus)?.focus({ preventScroll: true });
+  if (focus && /^(?:watch|refresh|open|copy)-\d+$/.test(focus)) $(focus)?.focus({ preventScroll: true });
   if ($('activity-dialog').open) renderLog();
   if (offerSetup && view.needsSetup) {
     offerSetup = false;
@@ -153,6 +183,7 @@ function openSettings(focus) {
   $('interval').value = view.interval;
   $('startup').checked = view.startup;
   $('startup').disabled = !view.canStart;
+  $('decision-music').checked = view.decisionMusic;
   $('email').value = view.email;
   $('email').required = view.needsSetup;
   $('password').value = '';
@@ -165,7 +196,8 @@ function openSettings(focus) {
   if (focus) $(focus).focus();
 }
 $('settings').addEventListener('click', () => openSettings(view.needsSetup ? 'email' : null));
-window.watcher.onOpenSettings(() => openSettings('email'));
+$('stop-alarm').addEventListener('click', () => bridge.stopAlarm());
+$('open-update').addEventListener('click', () => bridge.openUpdate());
 $('watch-hint-dismiss').addEventListener('click', () => $('watch-hint').close());
 $('watch-hint-settings').addEventListener('click', () => {
   $('watch-hint').close();
@@ -197,7 +229,8 @@ $('form').addEventListener('submit', async event => {
   try {
     error = await window.watcher.save({
       language: $('select-language').value, interval: $('interval').valueAsNumber, startup: $('startup').checked,
-      email: $('email').value.trim(), password: $('password').value, forget: $('forget').checked
+      email: $('email').value.trim(), password: $('password').value, forget: $('forget').checked,
+      decisionMusic: $('decision-music').checked
     });
   } catch { error = 'saveFailed'; }
   $('save').disabled = false;
@@ -209,5 +242,14 @@ $('form').addEventListener('submit', async event => {
   }
 });
 
-window.watcher.get().then(render);
-window.watcher.subscribe(render);
+async function initialize() {
+  try {
+    bridge.onOpenSettings(() => openSettings('email'));
+    bridge.subscribe(render);
+    render(await bridge.get());
+  } catch {
+    $('boot-status').textContent = t('bootFailed');
+  }
+}
+
+initialize();

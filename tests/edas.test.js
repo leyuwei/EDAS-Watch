@@ -4,6 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { parseHTML } = require('linkedom');
 const { inspectEDAS, recordDecisions } = require('../src/edas');
+const { newerRelease } = require('../src/releases');
 
 function inspect(html, kind = 'list', path = '/listConferencesAuthor.php') {
   global.document = parseHTML(`<html><head></head><body><main>${html}</main></body></html>`).document;
@@ -67,4 +68,15 @@ test('only announces known changes on monitored papers, keeping the last good ba
   const changed = recordDecisions(error.next, [paper], ['11']);
   assert.deepEqual(changed, { next: { 11: 'accepted' }, changes: [paper] });
   assert.deepEqual(recordDecisions(changed.next, [paper], ['11']).changes, []);
+  assert.deepEqual(recordDecisions({}, [paper], ['11']).changes, [paper]);
+});
+
+test('finds a newer stable GitHub release and derives the repository download page', () => {
+  assert.deepEqual(newerRelease('1.9.9', { tag_name: 'v1.10.0', html_url: 'https://example.com/' }), {
+    version: '1.10.0', url: 'https://github.com/leyuwei/EDAS-Watch/releases/tag/v1.10.0'
+  });
+  for (const release of [{ tag_name: 'v1.9.9' }, { tag_name: 'v1.9.4' },
+    { tag_name: 'v2.0.0', prerelease: true }, { tag_name: 'v2.0.0-beta' }]) {
+    assert.equal(newerRelease('1.9.9', release), null);
+  }
 });

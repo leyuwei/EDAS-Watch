@@ -3,14 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'">
   <title>EDAS Watch</title>
   <link rel="stylesheet" href="style.css">
   <script defer src="i18n.js"></script>
   <script defer src="renderer.js"></script>
 </head>
 <body>
-  <main class="shell">
+  <p id="boot-status" role="status">正在打开 EDAS Watch…</p>
+  <main id="dashboard" class="shell" inert>
     <header class="masthead">
       <div class="brand">
         <img src="../assets/logo.png" alt="" width="49" height="49">
@@ -22,6 +23,16 @@
         <button id="settings" type="button"><span aria-hidden="true">⚙</span> <span data-t="settings"></span></button>
       </div>
     </header>
+
+    <div class="notice-bar" id="update-note" hidden>
+      <span id="update-text" role="status"></span>
+      <button id="open-update" type="button" data-t="openUpdate"></button>
+    </div>
+    <div class="notice-bar" id="alarm-note" hidden>
+      <span id="alarm-status" role="status" data-t="alarmPlaying"></span>
+      <button id="stop-alarm" type="button" class="primary" data-t="stopMusic"></button>
+    </div>
+    <audio id="decision-audio" src="../assets/decision-chime.wav" preload="none" loop hidden></audio>
 
     <section class="overview" aria-labelledby="heading">
       <div>
@@ -90,6 +101,7 @@
           <label><span data-t="minutes"></span><input id="interval" type="number" min="1" max="1440" required></label>
         </div>
         <label class="checkbox-line"><input id="startup" type="checkbox"><span><b data-t="startup"></b><small data-t="startupHelp"></small></span></label>
+        <label class="checkbox-line"><input id="decision-music" type="checkbox"><span><b data-t="decisionMusic"></b><small data-t="decisionMusicHelp"></small></span></label>
         <fieldset>
           <legend data-t="preview"></legend>
           <div class="preview-actions">

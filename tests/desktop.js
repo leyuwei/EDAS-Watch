@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
-const { app, BrowserWindow, session, Notification, dialog, Tray, shell } = require('electron');
+const { app, BrowserWindow, session, Notification, dialog, Tray, shell, clipboard, net } = require('electron');
 
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'edas-watch-desktop-'));
 app.setPath('appData', temporary);
@@ -13,6 +13,8 @@ app.once('quit', () => fs.rmSync(temporary, { recursive: true, force: true }));
 process.argv.push('--background');
 let signedIn = false;
 let acceptance = false;
+let rejection = false;
+let newPaper = false;
 let scheduledTick;
 let hourlyTick;
 let hourlySchedules = 0;
@@ -21,10 +23,17 @@ let requests = 0;
 let forceRefreshes = 0;
 let humanRequired = true;
 const alerts = [];
+const updates = [];
 const trayFrames = [];
 const details = [];
 const external = [];
+const copied = [];
 let dashboard;
+app.on('web-contents-created', (_, contents) => {
+  contents.on('console-message', event => {
+    if (event.level === 'error' && contents.getURL().startsWith('edas-watch:')) console.error(event.message);
+  });
+});
 const nativeTimeout = global.setTimeout;
 global.setTimeout = (callback, milliseconds, ...args) => {
   if (milliseconds === 60000) scheduledTick = callback;
@@ -34,10 +43,18 @@ global.setTimeout = (callback, milliseconds, ...args) => {
   }
   return nativeTimeout(callback, milliseconds, ...args);
 };
-Notification.prototype.show = function () { alerts.push({ title: this.title, body: this.body }); };
+function recordNotice(title, body) {
+  (title.includes('9.4.2') ? updates : alerts).push({ title, body });
+}
+Notification.prototype.show = function () { recordNotice(this.title, this.body); };
 dialog.showMessageBox = async options => { alerts.push({ title: options.message, body: options.detail }); };
-Tray.prototype.displayBalloon = function (options) { alerts.push({ title: options.title, body: options.content }); };
+Tray.prototype.displayBalloon = function (options) { recordNotice(options.title, options.content); };
 shell.openExternal = async url => { external.push(url); };
+clipboard.writeText = title => { copied.push(title); };
+net.fetch = async url => {
+  assert.equal(url, 'https://api.github.com/repos/leyuwei/EDAS-Watch/releases/latest');
+  return Response.json({ tag_name: 'v9.4.2', html_url: 'https://example.com/untrusted' });
+};
 const setTrayImage = Tray.prototype.setImage;
 Tray.prototype.setImage = function (icon) {
   trayFrames.push(icon.toPNG().toString('base64'));
@@ -47,11 +64,13 @@ Tray.prototype.setImage = function (icon) {
 const html = content => new Response(`<!doctype html><html><body><main>${content}</main></body></html>`,
   { headers: { 'content-type': 'text/html; charset=utf-8' } });
 const table = () => html(`<table><tr><th>Conference</th><th>Paper title (details)</th><th>Status</th><th>Add and delete authors</th><th>Withdraw or unwithdraw</th></tr>
-  <tr><td>Example Conference</td><td><a href="/showPaper.php?m=111">Reading Signals from Noisy Data</a></td><td>Active</td>
+  <tr><td>Example Conference</td><td><a href="/showPaper.php?m=111">Reading Signals from Noisy Data</a></td><td>${rejection ? 'Rejected' : 'Active'}</td>
   <td>${acceptance ? '' : '+'}</td><td>${acceptance ? '' : '×'}</td></tr>
   <tr><td>Example Workshop</td><td><a href="/showPaper.php?m=222">An Empirical Study of Long Context</a></td><td>${acceptance ? 'Active' : 'Rejected'}</td><td></td><td></td></tr>
   <tr><td>Example Conference</td><td><a href="/showPaper.php?m=333">Visual Models for Scientific Discovery</a></td>
-  <td style="background:#d1e7dd">Active</td><td></td><td></td></tr></table>`);
+  <td style="background:#d1e7dd">Active</td><td></td><td></td></tr>
+  ${newPaper ? '<tr><td>Example Conference</td><td><a href="/showPaper.php?m=444">New result</a></td><td>Active</td><td>+</td><td>×</td></tr>' : ''}
+  </table>`);
 
 app.whenReady().then(() => {
   session.fromPartition('persist:edas').protocol.handle('https', async request => {
@@ -137,6 +156,9 @@ app.whenReady().then(async () => {
   assert.equal(await edas.executeJavaScript('document.querySelector("[name=username]").value'), 'demo@example.com');
   await edas.executeJavaScript('document.querySelector("[name=logon]").click()');
   const baseline = await settled(state => state.session === 'connected');
+  assert.equal(alerts.length, 0);
+  assert.equal(baseline.decisionMusic, false);
+  assert.equal(await run('getComputedStyle(document.getElementById("heading")).userSelect'), 'none');
   assert.equal(posted, 1);
   assert.deepEqual(baseline.papers.map(paper => paper.status), ['pending', 'rejected', 'accepted']);
   assert.deepEqual(baseline.papers.map(paper => paper.reason), ['actionsPresent', 'listReject', 'listGreen']);
@@ -159,6 +181,14 @@ app.whenReady().then(async () => {
   assert.deepEqual(external, ['https://edas.info/showPaper.php?m=111']);
   await run('window.watcher.openPaper("http://example.com/")');
   assert.equal(external.length, 1);
+  await run('document.getElementById("copy-111").click()');
+  await until(() => copied.length === 1, 'copy title');
+  assert.deepEqual(copied, ['Reading Signals from Noisy Data']);
+  await until(() => updates.length === 1, 'GitHub update notification');
+  assert.match(await run('document.getElementById("update-text").innerText'), /9\.4\.2/);
+  await run('document.getElementById("open-update").click()');
+  await until(() => external.length === 2, 'GitHub release link');
+  assert.equal(external[1], 'https://github.com/leyuwei/EDAS-Watch/releases/tag/v9.4.2');
 
   acceptance = true;
   const nextCheck = (await get()).next;
@@ -170,6 +200,7 @@ app.whenReady().then(async () => {
   assert.equal(updated.next, nextCheck);
   assert.equal(updated.last, baseline.last);
   assert.equal(alerts.length, 1);
+  assert.equal(updated.alarm, false);
   await until(() => new Set(trayFrames).size === 2, 'tray flashes');
   await run('document.getElementById("activity").click()');
   assert.match(await run('document.getElementById("activity-list").innerText'), /Paper #111 checked · Accepted/);
@@ -230,7 +261,30 @@ app.whenReady().then(async () => {
   hourlyTick();
   await until(() => alerts.length === 6, 'idle hourly notification');
   assert.match(alerts[5].body, /目前没有监控论文/);
-  console.log('Desktop integration passed: sign-in, verification, radar toggle, row-only refresh and EDAS link, logs, scheduled checks, reconnect, previews, hourly reports and resize.');
+  await run('document.getElementById("settings").click()');
+  await run('document.getElementById("decision-music").click(); document.getElementById("form").requestSubmit();');
+  await settled(state => state.decisionMusic);
+  await until(() => run('!document.getElementById("preferences").open'), 'saved music settings');
+  await run('window.watcher.track("111", true)');
+  rejection = true;
+  dashboard.hide();
+  await run('window.watcher.refreshPaper("111")');
+  await settled(state => state.alarm && state.papers.find(paper => paper.id === '111').status === 'rejected');
+  await until(() => run('document.getElementById("decision-audio").currentTime > 0'), 'music plays with the dashboard hidden');
+  assert.equal(await run('document.getElementById("decision-audio").loop'), true);
+  app.emit('activate');
+  await run('document.getElementById("stop-alarm").click()');
+  await until(() => run('document.getElementById("decision-audio").paused'), 'music stopped');
+  assert.equal((await get()).alarm, false);
+  newPaper = true;
+  await scheduledTick();
+  await settled(state => state.papers.some(paper => paper.id === '444'));
+  assert.equal(alerts.filter(alert => alert.title.includes('新增论文')).length, 1);
+  assert.ok((await get()).activity.some(entry => entry.event === 'logNewPaper' && entry.values.id === '444'));
+  await scheduledTick();
+  assert.equal(alerts.filter(alert => alert.title.includes('新增论文')).length, 1);
+  assert.equal((await get()).alarm, false);
+  console.log('Desktop integration passed: local UI and verification, tracking, per-paper controls and clipboard, GitHub update, new papers, decision music, hourly reports and resize.');
   app.quit();
 }).catch(error => {
   console.error(error);

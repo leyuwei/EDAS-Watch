@@ -1,0 +1,36 @@
+name: Windows portable build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: 'EDAS Watch Test'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          path: 'EDAS Watch Test'
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: 'EDAS Watch Test/package-lock.json'
+      - run: npm ci
+      - run: npm test
+      - run: npm run test:desktop
+      - run: npm run dist:win
+      - run: node tests/windows-portable.js
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: EDAS-Watch-Windows
+          path: 'EDAS Watch Test/dist/windows/EDAS-Watch-*.exe'
+          if-no-files-found: error

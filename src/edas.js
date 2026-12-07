@@ -169,7 +169,7 @@ function recordDecisions(previous, papers, monitored) {
   for (const paper of papers) {
     if (!monitored.includes(paper.id) || !['accepted', 'rejected', 'pending'].includes(paper.status)) continue;
     const before = next[paper.id];
-    if (before && before !== paper.status) changes.push(paper);
+    if (paper.status !== before && (before || paper.status !== 'pending')) changes.push(paper);
     next[paper.id] = paper.status;
   }
   return { next, changes };
